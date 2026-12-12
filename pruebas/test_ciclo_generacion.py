@@ -352,6 +352,68 @@ check(
     f"una fecha sin hora no se corre al día anterior ({payloads_enviados[0]['fecha_emision'] if payloads_enviados else 'no se mandó nada'})",
 )
 
+# --- caso 14: 502 de facturador-api (con "detail") pausa SOLO ese comprobante -
+# y el ciclo sigue con los demás. Caso real: Pachacútec, 7-11 dic 2026 — tres
+# facturas en error al principio de la cola cortaban todos los ciclos.
+reset()
+_DETALLE_502 = ("El comprobante está en error y no se pudo verificar en SUNAT si ya lo "
+                "tiene (DESCONOCIDO: HTTP 400); no se reenvía a ciegas.")
+trabados = {"F002-000141", "F002-000142", "F002-000143"}
+posteados = []
+def fake_502_verificado(ruc, payload, numeracion=""):
+    posteados.append(numeracion)
+    if numeracion in trabados:
+        return RespuestaAPI(502, {"detail": _DETALLE_502})
+    return RespuestaAPI(201, {"codigo": "01-" + numeracion, "estado": "aceptado",
+                              "des_obse": "-", "hash": "H==", "qr": "qr"})
+cg.cliente.crear_comprobante = fake_502_verificado
+cola = [_comp(n) for n in ("F002-000141", "F002-000142", "F002-000143", "F002-000144", "F002-000145")]
+cg.obtener_comprobantes_pendientes = lambda conn: list(cola)
+fallos_antes = envio_api._leer().get("fallos_ciclo_consecutivos", 0)
+cg.ciclo_generacion()
+check(CAP["marcado_enviado"] == ["F002-000144", "F002-000145"],
+      f"los que vienen detrás de los trabados sí se envían ({CAP['marcado_enviado']})")
+check(all(envio_api.pausado(n) for n in trabados), "los 3 trabados quedan en pausa")
+check(not any(envio_api.bloqueado(n) for n in trabados), "un 502 no los bloquea para siempre")
+check(sorted(n for n, _ in CAP["guardado_error"]) == sorted(trabados),
+      "el motivo queda en `errors` para que el operador lo vea")
+check(all("NO ENVIADO" in d and "HTTP 400" in d for _, d in CAP["guardado_error"]),
+      "el aviso trae el motivo que dio la API")
+check(not envio_api._leer().get("fallos_ciclo_consecutivos"),
+      "no dispara el backoff de ciclo entero")
+
+# siguiente ciclo, todavía dentro de la pausa: no se vuelven a mandar
+posteados.clear()
+cola[:] = [c for c in cola if c["numeracion_comprobante"] in trabados]
+cg.ciclo_generacion()
+check(posteados == [], f"en pausa no se reenvían ({posteados})")
+
+# vencida la pausa se reintenta; si sale aceptado se limpia la pausa
+datos = envio_api._leer()
+for n in trabados:
+    datos["pausados"][n]["hasta"] = "2000-01-01 00:00:00"
+envio_api._guardar(datos)
+trabados.discard("F002-000141")
+cg.ciclo_generacion()
+check("F002-000141" in posteados, "vencida la pausa se vuelve a intentar")
+check("F002-000141" not in envio_api.pausados(), "al salir aceptado se borra su pausa")
+check(envio_api._leer()["pausados"]["F002-000142"]["veces"] == 2,
+      "si vuelve a fallar la pausa crece (vez 2)")
+
+# --- caso 15: 502 SIN "detail" (proxy con la API caída) sigue cortando el ciclo -
+reset()
+posteados = []
+def fake_502_proxy(ruc, payload, numeracion=""):
+    posteados.append(numeracion)
+    return RespuestaAPI(502, {"message": "Internal server error"})
+cg.cliente.crear_comprobante = fake_502_proxy
+cg.obtener_comprobantes_pendientes = lambda conn: [_comp("F002-00015%d" % i) for i in range(5)]
+cg.ciclo_generacion()
+check(len(posteados) == cg._UMBRAL_FALLOS_INFRA_CICLO,
+      f"con la API caída se corta tras {cg._UMBRAL_FALLOS_INFRA_CICLO} fallas ({len(posteados)})")
+check(not envio_api.pausados(), "un 502 de proxy no pausa comprobantes")
+check(envio_api._leer().get("fallos_ciclo_consecutivos") == 1, "sí cuenta para el backoff de ciclo")
+
 if FALLAS:
     print(str(FALLAS) + ' FALLA(S)')
     sys.exit(1)

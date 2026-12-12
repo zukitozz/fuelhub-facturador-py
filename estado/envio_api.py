@@ -20,7 +20,7 @@ Tres cosas separadas que comparten un solo archivo:
 import json
 import logging
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from config import _ENVIO_API_PATH, MAX_REINTENTOS_RECHAZO
 from utilidades_files import escribir_archivo
@@ -110,6 +110,58 @@ def bloqueados() -> dict:
         n: e.get("motivo", "") for n, e in _leer().get("rechazos", {}).items()
         if int(e.get("intentos", 0)) >= MAX_REINTENTOS_RECHAZO
     }
+
+
+# --- pausa de UN comprobante: facturador-api respondió 502 para ese número ---
+# --- puntual (p.ej. está en error y no pudo verificar en SUNAT si ya lo -----
+# --- tiene). No es una caída del servicio: los demás comprobantes siguen ----
+# --- saliendo. Se lo deja de lado un rato, con una espera creciente, para ---
+# --- no martillar a la API (ni a SUNAT) cada minuto con el mismo número. ----
+
+PAUSA_INICIAL_MIN = 15
+PAUSA_MAXIMA_MIN = 120
+
+
+def pausar(numeracion: str, motivo: str, ahora: datetime | None = None) -> tuple[int, int]:
+    """Deja el comprobante en pausa y devuelve (minutos de pausa, veces seguidas
+    que ya se pausó). La espera se duplica en cada vez hasta PAUSA_MAXIMA_MIN."""
+    ahora = ahora or datetime.now()
+    with _lock:
+        datos = _leer()
+        previo = datos.get("pausados", {}).get(numeracion) or {}
+        veces = int(previo.get("veces", 0)) + 1
+        minutos = min(PAUSA_INICIAL_MIN * 2 ** (veces - 1), PAUSA_MAXIMA_MIN)
+        datos.setdefault("pausados", {})[numeracion] = {
+            "veces": veces,
+            "hasta": (ahora + timedelta(minutes=minutos)).strftime("%Y-%m-%d %H:%M:%S"),
+            "motivo": motivo,
+        }
+        _guardar(datos)
+        return minutos, veces
+
+
+def pausado(numeracion: str, ahora: datetime | None = None) -> bool:
+    registro = _leer().get("pausados", {}).get(numeracion) or {}
+    hasta = registro.get("hasta")
+    if not hasta:
+        return False
+    try:
+        return datetime.strptime(hasta, "%Y-%m-%d %H:%M:%S") > (ahora or datetime.now())
+    except ValueError:
+        return False
+
+
+def pausados() -> dict:
+    """{numeracion: motivo} de todo lo que tiene una pausa registrada (vigente o
+    ya vencida pero todavía sin resolver) — para reportarlo cada ciclo."""
+    return {n: e.get("motivo", "") for n, e in _leer().get("pausados", {}).items()}
+
+
+def quitar_pausa(numeracion: str):
+    with _lock:
+        datos = _leer()
+        if datos.get("pausados", {}).pop(numeracion, None) is not None:
+            _guardar(datos)
 
 
 # --- backoff del ciclo entero: varias corridas seguidas sin poder avanzar ---

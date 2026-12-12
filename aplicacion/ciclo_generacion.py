@@ -60,8 +60,18 @@ persistencia):
   - HTTP 404 (RUC sin alta) → error crítico, corta el ciclo entero.
   - HTTP 422 (payload inválido) → se trata como un rechazo: hay que corregir
     el dato, no tiene sentido reintentar igual.
-  - HTTP 502 → la API ya verificó que no se envió nada: se reintenta en el
-    próximo ciclo, sin gastar presupuesto de rechazos ni backoff propio.
+  - HTTP 502 CON cuerpo de facturador-api ({"detail": ...}) → la API sí
+    respondió, y lo que falló es ESE comprobante (p.ej. está en error y no
+    pudo verificar en SUNAT si ya lo tiene): se guarda el motivo en `errors`,
+    se pausa solo ese número (15 min, duplicándose hasta 2 h — ver
+    estado/envio_api.pausar) y el ciclo SIGUE con los demás. No gasta
+    presupuesto de rechazos ni dispara el backoff del ciclo entero. Antes
+    contaba como falla de infraestructura: como los pendientes salen del más
+    antiguo al más nuevo, 3 comprobantes trabados al principio de la cola
+    cortaban todos los ciclos y la estación entera dejó de emitir 4 días
+    (Pachacútec, 7–11 dic 2026).
+  - HTTP 502 SIN ese cuerpo (lo devuelve un proxy/gateway cuando la API está
+    caída) → falla de infraestructura, cuenta para el backoff del ciclo.
   - Sin respuesta HTTP en absoluto (timeout real, corte de red) → ambiguo de
     verdad: se resuelve con un GET antes de seguir. Si ni el GET lo resuelve,
     queda "en vuelo" para el próximo ciclo (idempotencia ante un corte del
@@ -71,7 +81,7 @@ Ningún comprobante individual tiene backoff propio ante error/502/timeout: eso
 ahora lo hace la API sola. El único backoff que queda es el del CICLO
 ENTERO (_ESPERA_MAX_CICLO_MIN, ver config.py) — cuando el daemon directamente
 no puede llegar a facturador-api (sin internet en la estación, servicio
-caído: 502 o sin respuesta HTTP), reintentar cada INTERVALO_GENERACION_SEG no
+caído: 502 de un proxy o sin respuesta HTTP), reintentar cada INTERVALO_GENERACION_SEG no
 tiene sentido y solo llena el log; ese backoff se aplana en 2 horas por
 defecto. Un "error" NO alimenta este backoff — la API sí respondió, el
 problema (si lo hay) es de ESE comprobante, no de llegar al servicio.
@@ -121,9 +131,20 @@ class _RucNoDadoDeAlta(Exception):
 
 
 class _FallaInfraestructura(Exception):
-    """502, "error", o una respuesta sin HTTP claro — el comprobante se
-    reintentará solo, pero cuenta para el backoff del ciclo si se repite
-    seguido."""
+    """502 de un proxy (la API no respondió) o una respuesta sin HTTP claro — el
+    comprobante se reintentará solo, pero cuenta para el backoff del ciclo si
+    se repite seguido."""
+
+
+def _detalle_502_de_la_api(body) -> str | None:
+    """El motivo si el 502 lo armó facturador-api (FastAPI responde
+    {"detail": "..."}), o None si vino de otro lado (un proxy o gateway con la
+    API caída responde HTML o {"message": "..."})."""
+    if isinstance(body, dict):
+        detalle = body.get("detail")
+        if isinstance(detalle, str) and detalle.strip():
+            return detalle.strip()
+    return None
 
 
 def _notificar_comprobante_aceptado(ruc: str, tipo: str, numeracion: str):
@@ -219,6 +240,7 @@ def _cerrar_comprobante(conn, ruc: str, tipo: str, numeracion: str, body: dict):
         raise _FallaInfraestructura()
     _escribir_bd(_bd().marcar_enviado, conn, numeracion, True, True)
     envio_api.limpiar_rechazo(numeracion)
+    envio_api.quitar_pausa(numeracion)
     envio_api.olvidar_en_vuelo(numeracion)
     envio_api.quitar_esperando_cdr(numeracion)
     _notificar_comprobante_aceptado(ruc, tipo, numeracion)
@@ -236,6 +258,7 @@ def _cerrar_rechazado(numeracion: str, motivo: str):
             conn.close()
     envio_api.olvidar_en_vuelo(numeracion)
     envio_api.quitar_esperando_cdr(numeracion)
+    envio_api.quitar_pausa(numeracion)
     intentos = envio_api.contar_rechazo(numeracion, motivo)
     if intentos >= MAX_REINTENTOS_RECHAZO:
         logger.error(
@@ -478,11 +501,24 @@ def _procesar_comprobante(conn, ruc: str, comp: dict):
 
     if resp.status == 502:
         envio_api.olvidar_en_vuelo(numeracion)
+        detalle = _detalle_502_de_la_api(resp.body)
+        if detalle is None:
+            logger.warning(
+                "502 sin respuesta de facturador-api para %s (servicio caído o "
+                "proxy); se reintenta en el próximo ciclo.", codigo,
+            )
+            raise _FallaInfraestructura()
+        minutos, veces = envio_api.pausar(numeracion, detalle)
+        aviso = (
+            f"[{datetime.now():%Y-%m-%d %H:%M:%S}] NO ENVIADO (se reintenta solo "
+            f"en {minutos} min): {detalle}"
+        )[:_MAX_ERRORS_SQL]
+        _escribir_bd(_bd().guardar_error, conn, numeracion, aviso)
         logger.warning(
-            "facturador-api verificó que %s no se envió (502); se reintenta en "
-            "el próximo ciclo.", codigo,
+            "facturador-api no pudo enviar %s (502, vez %d): %s — se pausa %d min "
+            "y se sigue con los demás.", codigo, veces, detalle, minutos,
         )
-        raise _FallaInfraestructura()
+        return
 
     # Sin respuesta HTTP clara (timeout real, corte de red) o un 5xx no
     # documentado: se intenta resolver YA con un GET dentro de esta misma
@@ -577,7 +613,7 @@ def ciclo_generacion():
         fallos_infra = procesados = 0
         for comp in pendientes:
             numeracion = comp["numeracion_comprobante"]
-            if numeracion in bloqueados_ahora:
+            if numeracion in bloqueados_ahora or envio_api.pausado(numeracion):
                 continue
             if not _referencia_boleta_lista(ruc, comp):
                 _avisar_nota_esperando_boleta(conn, comp)
@@ -610,6 +646,14 @@ def ciclo_generacion():
                 "intervención manual: %s",
                 len(bloqueados_vigentes), MAX_REINTENTOS_RECHAZO,
                 ", ".join(bloqueados_vigentes[:_MAX_BLOQUEADOS_LOG]),
+            )
+
+        pausados_vigentes = [n for n in envio_api.pausados() if n in numeraciones_pendientes]
+        if pausados_vigentes:
+            logger.warning(
+                "%d comprobante(s) en pausa porque facturador-api no pudo enviarlos "
+                "(502); se reintentan solos: %s", len(pausados_vigentes),
+                ", ".join(pausados_vigentes[:_MAX_BLOQUEADOS_LOG]),
             )
 
         if procesados and fallos_infra == 0:
