@@ -270,7 +270,8 @@ def anulaciones_pendientes(conn) -> list:
         "  FROM dbo.AnulacionesBoleta a"
         "  JOIN dbo.Comprobantes c ON c.id = a.ComprobanteId"
         "  LEFT JOIN dbo.Receptores r ON r.id = c.ReceptorId"
-        " WHERE a.estado IN ('PENDIENTE', 'ENVIADA')"
+        # Sin comprobante nuevo la corrección quedó a la mitad: la boleta sigue siendo la venta válida.
+        " WHERE a.estado IN ('PENDIENTE', 'ENVIADA') AND a.nuevo_numeracion IS NOT NULL"
         " ORDER BY a.id",
     )
 
