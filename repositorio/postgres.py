@@ -208,3 +208,13 @@ def guardar_respuesta(conn, numeracion: str, hash_: str, qr: str, url: str, xml_
         ' WHERE "numeracionComprobante"=%s',
         (hash_, qr, url, xml_envio, numeracion),
     )
+
+
+def anulaciones_pendientes(conn) -> list:
+    """La anulación de boletas sin nota de crédito solo existe en el esquema de grifo (SQL
+    Server, ver sqlserver.py): este esquema no tiene de dónde sacarlas."""
+    return []
+
+
+def actualizar_anulacion(conn, anulacion_id: int, estado: str, detalle: str) -> int:
+    return 0

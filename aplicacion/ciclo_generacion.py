@@ -92,6 +92,7 @@ from aplicacion.lecturas import (
 from dominio.fechas import formatear_fecha_hora
 from fuelhub_api import cliente
 from estado import envio_api
+from aplicacion.ciclo_anulaciones import procesar_anulaciones
 
 logger = logging.getLogger(__name__)
 
@@ -625,6 +626,10 @@ def ciclo_generacion():
                 fallos_ciclo, espera_min,
             )
             time.sleep(espera_min * 60)
+
+        # Boletas modificadas sin nota de crédito: su anulación (estado 3) se informa
+        # desde el día siguiente, cuando SUNAT ya las tiene (ver aplicacion/ciclo_anulaciones.py).
+        procesar_anulaciones(conn, ruc)
 
         _conciliar_resumenes_si_toca(ruc)
 
