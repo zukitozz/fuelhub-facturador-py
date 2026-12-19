@@ -248,3 +248,37 @@ def guardar_respuesta(conn, numeracion: str, hash_: str, qr: str, url: str, xml_
         " WHERE numeracion_comprobante=?",
         (hash_, qr, url, xml_envio, numeracion),
     )
+
+
+# --- anulación de boletas (docs/sql/anulaciones-boleta.sql de fuelhub-local) -----------------
+
+def anulaciones_pendientes(conn) -> list:
+    """
+    Boletas que fuelhub-local anuló al modificarlas (sin nota de crédito) y que todavía hay
+    que informar a facturador-api para que vayan con estado 3 en un resumen diario:
+    PENDIENTE (falta mandarla) o ENVIADA (la API la tiene, falta que SUNAT acepte su RC).
+    Si la tabla todavía no existe en esta estación, no hay nada que hacer.
+    """
+    existe = _filas(conn, "SELECT OBJECT_ID('dbo.AnulacionesBoleta', 'U') AS t")
+    if not existe or existe[0]["t"] is None:
+        return []
+    return _filas(
+        conn,
+        "SELECT a.id, a.numeracion_comprobante, a.estado,"
+        "       c.fecha_emision, c.gravadas, c.igv, c.total,"
+        "       r.tipo_documento, r.numero_documento, r.razon_social"
+        "  FROM dbo.AnulacionesBoleta a"
+        "  JOIN dbo.Comprobantes c ON c.id = a.ComprobanteId"
+        "  LEFT JOIN dbo.Receptores r ON r.id = c.ReceptorId"
+        # Sin comprobante nuevo la corrección quedó a la mitad: la boleta sigue siendo la venta válida.
+        " WHERE a.estado IN ('PENDIENTE', 'ENVIADA') AND a.nuevo_numeracion IS NOT NULL"
+        " ORDER BY a.id",
+    )
+
+
+def actualizar_anulacion(conn, anulacion_id: int, estado: str, detalle: str) -> int:
+    return _escribir(
+        conn,
+        "UPDATE dbo.AnulacionesBoleta SET estado=?, detalle=?, fecha_actualizacion=GETDATE() WHERE id=?",
+        (estado, detalle, anulacion_id),
+    )

@@ -56,6 +56,17 @@ antes referenciaría un documento que SUNAT todavía no tiene. Se consulta con u
 queda esperando sin contar como rechazo. Una nota sobre una factura no tiene este
 problema, se cierra en la misma llamada del `POST`.
 
+## Anulación de boletas modificadas (estado 3)
+
+Cuando fuelhub-local modifica una boleta del mismo día sin nota de crédito, deja la boleta
+original en `dbo.AnulacionesBoleta` (ver `docs/sql/anulaciones-boleta.sql` de fuelhub-local).
+La boleta ya va con estado 1 en el resumen de esa noche, como cualquier otra. Desde el día
+siguiente, este daemon la manda a facturador-api con `anulada: true` y la API la lleva con
+estado 3 en el resumen siguiente. Mientras SUNAT no acepte su primer resumen, la API
+responde 409 y se reintenta cada 15 minutos. Estados: `PENDIENTE` → `ENVIADA` →
+`ACEPTADA`; `RECHAZADA` (p.ej. plazo vencido) requiere intervención manual. Ver
+`aplicacion/ciclo_anulaciones.py`. Sin la tabla (o con PostgreSQL) no hace nada.
+
 ## Validaciones previas
 
 Antes de mandar cualquier comprobante a facturador-api, pasa por

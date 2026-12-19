@@ -68,3 +68,14 @@ class RepositorioComprobantes(Protocol):
         consulta (nunca vacía: fuelhub-local la usa como marca de "ya
         aceptado") y el payload enviado, para auditoría."""
         ...
+
+    @staticmethod
+    def anulaciones_pendientes(conn) -> list[dict]:
+        """Boletas anuladas al modificarlas que falta informar (o confirmar) en facturador-api:
+        {"id", "numeracion_comprobante", "estado", "fecha_emision", "gravadas", "igv", "total",
+        "tipo_documento", "numero_documento", "razon_social"}. [] si el esquema no las tiene."""
+        ...
+
+    @staticmethod
+    def actualizar_anulacion(conn, anulacion_id: int, estado: str, detalle: str) -> int:
+        ...
