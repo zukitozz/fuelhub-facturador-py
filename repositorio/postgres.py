@@ -143,6 +143,11 @@ def placas(conn, comprobante_id) -> dict:
     return {"cabecera": "", "items": []}
 
 
+def codigos_sunat(conn, comprobante_id) -> list:
+    """Este esquema no guarda el código de producto SUNAT."""
+    return []
+
+
 def pendientes(conn) -> list:
     """
     Todo lo que no se envio todavia, sin distinguir tipo: main.py separa los que van

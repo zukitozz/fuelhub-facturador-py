@@ -121,6 +121,24 @@ def agregar_placas(conn, factura_id, items: list) -> list:
         return items
 
 
+def agregar_codigos_sunat(conn, factura_id, items: list) -> list:
+    """
+    Agrega "codigo_sunat" (catálogo 25, UNSPSC de 8 dígitos) a los ítems que lo tengan. Es
+    opcional: si no hay, o si no se puede leer (p. ej. una BD sin la columna), el
+    comprobante se envía igual sin él.
+    """
+    try:
+        codigos = _bd().codigos_sunat(conn, factura_id)
+        if len(codigos) != len(items):
+            return items
+        return [{**it, "codigo_sunat": c} if re.fullmatch(r"[0-9]{8}", c) else it
+                for it, c in zip(items, codigos)]
+    except Exception:
+        logger.warning("No se pudo leer el código SUNAT del comprobante id=%s; se envía sin él.",
+                       factura_id, exc_info=True)
+        return items
+
+
 def _completar_referencia_nota(f: dict) -> dict | None:
     """
     Objeto 'referencia' del payload de facturador-api, solo para notas (07/08).
