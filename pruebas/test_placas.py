@@ -21,6 +21,10 @@ def probar(cabecera, por_item, n=None):
 assert probar("AMY888", [""]) == ["AMY888"]                      # despacho directo
 assert probar("AMY888", ["", ""]) == ["AMY888", "AMY888"]
 assert probar("X1X111", ["V8C932", "", "AMY888"]) == ["V8C932", None, "AMY888"]   # notas
+assert probar("v8c-932", [""]) == ["V8C932"] and probar("1234-AB", [""]) == ["1234AB"]
+for mala in ("AJT-85", "GALONE", "MAQUINA", "420", "V8C932/AMY888"):
+    assert probar(mala, [""]) == [None], mala
+assert probar("AMY888", ["GALONE", "V8C932"]) == [None, "V8C932"]
 assert probar("", [""]) == [None]                                # sin placa
 assert probar("", ["V8C932"], n=2) == [None, None]               # no calzan: sin placa
 
