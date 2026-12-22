@@ -43,6 +43,11 @@ class RepositorioComprobantes(Protocol):
         ...
 
     @staticmethod
+    def codigos_sunat(conn, comprobante_id) -> list[str]:
+        """El código de producto SUNAT de cada item ("" si no tiene), en el orden de items()."""
+        ...
+
+    @staticmethod
     def pendientes(conn) -> list[dict]:
         """
         Las catorce claves documentadas en README.md, sin distinguir tipo de

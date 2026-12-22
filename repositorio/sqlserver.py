@@ -194,6 +194,14 @@ def placas(conn, comprobante_id) -> dict:
     }
 
 
+def codigos_sunat(conn, comprobante_id) -> list:
+    """Código de producto SUNAT de cada item, en el orden de items()."""
+    filas = _filas(
+        conn, "SELECT codigo_sunat FROM dbo.Items WHERE ComprobanteId = ? ORDER BY id", (comprobante_id,),
+    )
+    return [_texto(f["codigo_sunat"]) for f in filas]
+
+
 def pendientes(conn) -> list:
     return _filas(conn, _SELECT_PENDIENTES)
 

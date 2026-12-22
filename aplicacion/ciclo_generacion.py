@@ -87,7 +87,7 @@ from config import (
 )
 from aplicacion.bd_app import conectar_bd, _bd, _escribir_bd
 from aplicacion.lecturas import (
-    obtener_emisor, obtener_receptor, obtener_items, agregar_placas, obtener_comprobantes_pendientes,
+    obtener_emisor, obtener_receptor, obtener_items, agregar_codigos_sunat, agregar_placas, obtener_comprobantes_pendientes,
 )
 from dominio.fechas import formatear_fecha_hora
 from fuelhub_api import cliente
@@ -177,7 +177,7 @@ def _armar_payload(conn, comp: dict) -> dict:
     naive) — ver historial de este archivo para el caso real que lo mostró.
     """
     receptor = obtener_receptor(conn, comp["factura_id"])
-    items = obtener_items(conn, comp["factura_id"])
+    items = agregar_codigos_sunat(conn, comp["factura_id"], obtener_items(conn, comp["factura_id"]))
     if comp["tipo_comprobante"] == _TIPO_FACTURA:
         items = agregar_placas(conn, comp["factura_id"], items)
     payload = {
