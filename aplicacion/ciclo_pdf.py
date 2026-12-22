@@ -21,24 +21,30 @@ Junto con el PDF, sube el XML y el CDR:
     `incluir=xml` del POST) — acá no se vuelve a pedir.
   - El CDR se pide fresco acá con un GET: factura y nota de crédito siempre
     tienen CDR propio (a diferencia de la boleta, que no llega a este ciclo).
+    El servidor borra los CDR viejos: si el comprobante está aceptado y pasaron
+    PDF_DIAS_ESPERA_CDR días desde su emisión, se sube solo PDF + XML (para
+    FuelHub core el CDR es opcional).
 
 Si una corrida entera no logra subir nada (sin internet, FuelHub core/S3
 caído), se aplica un backoff de CICLO ENTERO creciente
 (PDF_ESPERA_MAX_CICLO_MIN) en vez de reintentar cada INTERVALO_PDF_SEG como si
 nada pasara — mismo patrón que aplicacion/ciclo_generacion.py. Una fila que
 falla sola (ej. un PDF puntual que FuelHub core rechaza) no bloquea al resto
-del lote: se loguea y se sigue con la siguiente.
+del lote: se loguea y se sigue con la siguiente. Tampoco bloquea a los lotes
+siguientes: cada corrida sigue desde el último id visto (_desde_id) y al llegar
+al final de la cola vuelve a empezar.
 
 Mismo patrón que ciclo_cierres.py: mismas credenciales OAuth2
 (FUELHUB_CORE_CLIENT_ID/SECRET), mismo chequeo de motor.
 """
 import logging
 import time
+from datetime import date
 
 import repositorio
 from config import (
     DATABASE_URL, EMISOR_RUC_OVERRIDE, FUELHUB_CORE_CLIENT_ID, FUELHUB_CORE_CLIENT_SECRET,
-    PDF_LOTE_CANTIDAD, PDF_ESPERA_MAX_CICLO_MIN,
+    PDF_LOTE_CANTIDAD, PDF_ESPERA_MAX_CICLO_MIN, PDF_DIAS_ESPERA_CDR,
 )
 from dominio.texto import _codigo
 from aplicacion.bd_app import conectar_bd
@@ -51,27 +57,49 @@ logger = logging.getLogger(__name__)
 
 _avisado_sin_credenciales = False
 
+# Último id visto por la corrida anterior; 0 = empezar por el principio. Solo en
+# memoria: tras un reinicio se recorre la cola de nuevo, sin ningún efecto.
+_desde_id = 0
 
-def _obtener_cdr(ruc: str, tipo: str, numeracion: str) -> tuple[str | None, bool]:
+_ESTADOS_ACEPTADOS = ("aceptado", "aceptado_con_observaciones")
+
+# Resultados de _obtener_cdr
+_LISTO, _ESPERAR, _AGOTADO, _FALLO = "listo", "esperar", "agotado", "fallo"
+
+
+def _dias_desde(fecha_emision: str) -> int:
+    return (date.today() - date.fromisoformat(fecha_emision[:10])).days
+
+
+def _obtener_cdr(ruc: str, tipo: str, numeracion: str, fecha_emision: str) -> tuple[str | None, str]:
     """
-    CDR fresco para factura/nota. Devuelve (cdr, agotado):
-      - (cdr, False): listo para subir.
-      - (None, False): todavía no está — se reintenta en el próximo ciclo.
-      - (None, True): facturador-api ya no tiene este comprobante (404) — no es
+    CDR fresco para factura/nota. Devuelve (cdr, resultado):
+      - (cdr, _LISTO): listo para subir.
+      - (None, _LISTO): aceptado, pero el CDR ya no está en el servidor y pasó el
+        plazo de espera — se sube sin él.
+      - (None, _ESPERAR): todavía no está — se reintenta más adelante.
+      - (None, _FALLO): no se pudo consultar (sin red, error de facturador-api).
+      - (None, _AGOTADO): facturador-api ya no tiene este comprobante (404) — no es
         que falte el CDR, es que nunca va a existir (ej. un enviado=1 de antes
         de usar facturador-api). Insistir cada ciclo para siempre no lo iba a
         resolver nunca.
     """
     resp = consultar_comprobante(ruc, f"{tipo}-{numeracion}")
     if resp.status == 404:
-        return None, True
+        return None, _AGOTADO
     if resp.status != 200 or not resp.body:
-        return None, False
-    return resp.body.get("cdr"), False
+        return None, _FALLO
+    cdr = resp.body.get("cdr")
+    if cdr:
+        return cdr, _LISTO
+    if resp.body.get("estado") in _ESTADOS_ACEPTADOS and _dias_desde(fecha_emision) >= PDF_DIAS_ESPERA_CDR:
+        logger.info("%s-%s aceptado y sin CDR en el servidor: se sube solo PDF y XML.", tipo, numeracion)
+        return None, _LISTO
+    return None, _ESPERAR
 
 
 def ciclo_pdf():
-    global _avisado_sin_credenciales
+    global _avisado_sin_credenciales, _desde_id
     if not (FUELHUB_CORE_CLIENT_ID and FUELHUB_CORE_CLIENT_SECRET):
         # Best-effort, igual que ciclo_cierres: sin credenciales configuradas
         # este hilo no tiene nada para hacer, y no debe ensuciar el log en
@@ -92,8 +120,9 @@ def ciclo_pdf():
     try:
         conn = conectar_bd()
         codigo = codigo_estacion(conn)
-        pendientes = pendientes_pdf(conn, PDF_LOTE_CANTIDAD)
-        subidos = procesados = 0
+        pendientes = pendientes_pdf(conn, PDF_LOTE_CANTIDAD, _desde_id)
+        _desde_id = pendientes[-1]["id"] if len(pendientes) >= PDF_LOTE_CANTIDAD else 0
+        subidos = procesados = fallidos = 0
         for fila in pendientes:
             comprobante_id = fila["id"]
             numeracion = fila["numeracion_comprobante"]
@@ -102,8 +131,8 @@ def ciclo_pdf():
                 xml = fila["xml_envio"]
                 xml_bytes = xml.encode("utf-8") if xml else None
 
-                cdr, agotado = _obtener_cdr(EMISOR_RUC_OVERRIDE, tipo, numeracion)
-                if agotado:
+                cdr, resultado = _obtener_cdr(EMISOR_RUC_OVERRIDE, tipo, numeracion, fila["fecha_emision"])
+                if resultado == _AGOTADO:
                     logger.warning(
                         "%s-%s no existe en facturador-api (404 pidiendo su "
                         "CDR); se da por no subible y se deja de reintentar.",
@@ -112,11 +141,14 @@ def ciclo_pdf():
                     marcar_pdf_enviado(conn, comprobante_id)
                     procesados += 1
                     continue
-                if not cdr:
-                    # Todavía sin CDR: se reintenta en el próximo ciclo,
-                    # no se sube el PDF a medias.
+                if resultado == _FALLO:
+                    fallidos += 1
                     continue
-                cdr_bytes = cdr.encode("utf-8")
+                if resultado == _ESPERAR:
+                    # Todavía sin CDR: se reintenta más adelante, no se sube
+                    # el PDF a medias. No es una falla: no cuenta para el backoff.
+                    continue
+                cdr_bytes = cdr.encode("utf-8") if cdr else None
 
                 if subir_pdf_comprobante(
                     codigo, EMISOR_RUC_OVERRIDE, numeracion, bytes(fila["pdf_bytes"]),
@@ -129,15 +161,18 @@ def ciclo_pdf():
                     if marcar_pdf_enviado(conn, comprobante_id):
                         subidos += 1
                     procesados += 1
+                else:
+                    fallidos += 1
             except Exception:
+                fallidos += 1
                 logger.exception("Error subiendo a FuelHub core el PDF de %s", numeracion)
 
         if subidos:
             logger.info("%d PDF de comprobante(s) subido(s).", subidos)
         if procesados:
             envio_pdf.limpiar_fallos_ciclo()
-        elif pendientes:
-            # Había algo para subir y la corrida entera no pudo avanzar nada:
+        elif fallidos:
+            # Hubo fallas y la corrida entera no pudo avanzar nada:
             # backoff creciente, en vez de reintentar cada INTERVALO_PDF_SEG
             # como si no hubiera pasado nada (sin internet, S3/FuelHub core
             # caído).

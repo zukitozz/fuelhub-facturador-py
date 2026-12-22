@@ -110,14 +110,16 @@ SELECT COUNT(*) AS pendientes
 # válido, aunque en factura es raro. COALESCE cubre el caso sin fila en
 # Receptores (ReceptorId NULL) con el mismo valor por defecto.
 # TOP (?) para no intentar subir todo el atraso de una corrida: ver
-# PDF_LOTE_CANTIDAD en config.py.
+# PDF_LOTE_CANTIDAD en config.py. c.id > ? para que lo que no se puede subir
+# todavía no ocupe siempre el lote (ver _desde_id en aplicacion/ciclo_pdf.py).
 _SQL_PENDIENTES_PDF = """
 SELECT TOP (?) c.id, c.numeracion_comprobante, c.pdf_bytes, c.tipo_comprobante, c.xml_envio,
        CONVERT(varchar, c.fecha_emision, 23) AS fecha_emision,
        COALESCE(r.numero_documento, '0')      AS numero_documento_receptor
   FROM Comprobantes c
   LEFT JOIN Receptores r ON r.id = c.ReceptorId
- WHERE c.pdf_bytes IS NOT NULL
+ WHERE c.id > ?
+   AND c.pdf_bytes IS NOT NULL
    AND (c.pdf_enviado = 0 OR c.pdf_enviado IS NULL)
    AND c.enviado = 1
    AND c.fecha_emision IS NOT NULL
@@ -228,8 +230,9 @@ def marcar_enviado_cierredia(conn, cierredia_id):
     _escribir(conn, "UPDATE Cierredias SET enviado=1 WHERE id=?", (cierredia_id,))
 
 
-def pendientes_pdf(conn, lote: int) -> list:
-    return _filas(conn, _SQL_PENDIENTES_PDF, (lote,))
+def pendientes_pdf(conn, lote: int, desde_id: int = 0) -> list:
+    """Hasta `lote` filas por subir con id mayor que `desde_id`, en orden de id."""
+    return _filas(conn, _SQL_PENDIENTES_PDF, (lote, desde_id))
 
 
 def marcar_pdf_enviado(conn, comprobante_id) -> bool:

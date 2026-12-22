@@ -193,6 +193,10 @@ PDF_LOTE_CANTIDAD = int(os.getenv("PDF_LOTE_CANTIDAD", "20"))
 # INTERVALO_PDF_SEG si el problema es de conectividad, y machacar el log con
 # el mismo error no ayuda a nadie.
 PDF_ESPERA_MAX_CICLO_MIN = int(os.getenv("PDF_ESPERA_MAX_CICLO_MIN", "30"))
+# Días desde la emisión que se espera el CDR de un comprobante ya aceptado. Pasado
+# ese plazo se sube solo PDF + XML: el servidor borra los CDR viejos, así que
+# seguir esperando no lo iba a resolver nunca.
+PDF_DIAS_ESPERA_CDR = int(os.getenv("PDF_DIAS_ESPERA_CDR", "3"))
 
 # Reporte semanal antifraude (POST v1/reportes/top-facturas): el top de clientes
 # que más facturaron en la semana ya cerrada (lunes a domingo) y qué despachador

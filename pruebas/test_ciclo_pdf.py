@@ -70,6 +70,7 @@ cp.marcar_pdf_enviado = _marcar_ok
 
 def reset():
     MARCADOS.clear()
+    cp._desde_id = 0
     _limpiar_estado()
     cp.consultar_comprobante = lambda ruc, codigo: RespuestaAPI(200, {"cdr": "<cdr/>"})
     cp.marcar_pdf_enviado = _marcar_ok
@@ -77,14 +78,14 @@ def reset():
 
 # --- caso 1: subida exitosa -> marca, cuenta, limpia el backoff -------------
 reset()
-cp.pendientes_pdf = lambda conn, lote: [_fila("F001-000001")]
+cp.pendientes_pdf = lambda conn, lote, desde_id=0: [_fila("F001-000001")]
 cp.subir_pdf_comprobante = lambda *a, **k: {"key": "ok"}
 cp.ciclo_pdf()
 check(MARCADOS == [_fila("F001-000001")["id"]], "se marca pdf_enviado de la fila subida")
 
 # --- caso 2: marcar_pdf_enviado devuelve False (otra corrida ya la cerró) ---
 reset()
-cp.pendientes_pdf = lambda conn, lote: [_fila("F001-000002")]
+cp.pendientes_pdf = lambda conn, lote, desde_id=0: [_fila("F001-000002")]
 cp.subir_pdf_comprobante = lambda *a, **k: {"key": "ok"}
 cp.marcar_pdf_enviado = lambda conn, cid: False
 cp.ciclo_pdf()  # no debe tirar excepción ni contarla dos veces
@@ -92,7 +93,7 @@ check(True, "marcar_pdf_enviado=False (idempotencia) no rompe el ciclo")
 
 # --- caso 3: nada se pudo subir habiendo algo pendiente -> backoff de ciclo -
 reset()
-cp.pendientes_pdf = lambda conn, lote: [_fila("F001-000003")]
+cp.pendientes_pdf = lambda conn, lote, desde_id=0: [_fila("F001-000003")]
 cp.subir_pdf_comprobante = lambda *a, **k: None  # FuelHub core rechazó / sin red
 cp.ciclo_pdf()
 cp.ciclo_pdf()
@@ -101,7 +102,7 @@ check(_fallos_actuales() == 3, f"una corrida que no sube nada cuenta para el bac
 
 # --- caso 4: un CDR agotado (404) cuenta como procesado, NO dispara backoff -
 reset()
-cp.pendientes_pdf = lambda conn, lote: [_fila("F002-000004")]
+cp.pendientes_pdf = lambda conn, lote, desde_id=0: [_fila("F002-000004")]
 cp.consultar_comprobante = lambda ruc, codigo: RespuestaAPI(404, None)
 cp.ciclo_pdf()
 check(MARCADOS == [_fila("F002-000004")["id"]], "un CDR agotado (404) igual se marca pdf_enviado (se da por no subible)")
@@ -109,10 +110,56 @@ check(_fallos_actuales() == 0, "un CDR agotado cuenta como progreso del ciclo, n
 
 # --- caso 5: nota de crédito de factura se sube igual que una factura -------
 reset()
-cp.pendientes_pdf = lambda conn, lote: [_fila("FC01-000005", tipo="07")]
+cp.pendientes_pdf = lambda conn, lote, desde_id=0: [_fila("FC01-000005", tipo="07")]
 cp.subir_pdf_comprobante = lambda *a, **k: {"key": "ok"}
 cp.ciclo_pdf()
 check(MARCADOS == [_fila("FC01-000005", tipo="07")["id"]], "una nota de crédito de factura también se sube")
+
+# --- caso 6: aceptado, sin CDR en el servidor y fuera del plazo -> PDF + XML -
+import datetime as _dt
+HOY = _dt.date.today()
+def _hace(dias): return (HOY - _dt.timedelta(days=dias)).isoformat()
+SUBIDOS = []
+def _subir(codigo, ruc, numeracion, pdf, doc, fecha, xml=None, cdr=None):
+    SUBIDOS.append((numeracion, xml, cdr))
+    return {"key": "ok"}
+cp.subir_pdf_comprobante = _subir
+
+reset()
+cp.pendientes_pdf = lambda conn, lote, desde_id=0: [{**_fila("F001-000006"), "fecha_emision": _hace(cp.PDF_DIAS_ESPERA_CDR)}]
+cp.consultar_comprobante = lambda ruc, codigo: RespuestaAPI(200, {"estado": "aceptado", "cdr": None})
+cp.ciclo_pdf()
+check(SUBIDOS == [("F001-000006", b"<xml/>", None)], "aceptado sin CDR y fuera del plazo: se sube PDF y XML, sin CDR")
+check(len(MARCADOS) == 1, "y se marca pdf_enviado")
+
+# --- caso 7: sin CDR pero reciente, o viejo y no aceptado -> espera, sin backoff
+for nombre, dias, est in (("reciente", 0, "aceptado"), ("no aceptado", 30, "error")):
+    reset(); SUBIDOS.clear()
+    cp.pendientes_pdf = lambda conn, lote, desde_id=0: [{**_fila("F001-000007"), "fecha_emision": _hace(dias)}]
+    cp.consultar_comprobante = lambda ruc, codigo: RespuestaAPI(200, {"estado": est, "cdr": None})
+    cp.ciclo_pdf()
+    check(not SUBIDOS and not MARCADOS, f"sin CDR y {nombre}: no se sube")
+    check(_fallos_actuales() == 0, f"sin CDR y {nombre}: esperar no dispara el backoff")
+
+# --- caso 8: un lote entero que no se puede subir no tapa a los siguientes ----
+reset(); SUBIDOS.clear()
+N = cp.PDF_LOTE_CANTIDAD
+COLA = [{**_fila(f"F001-{i:06d}"), "id": i} for i in range(1, N + 4)]
+cp.pendientes_pdf = lambda conn, lote, desde_id=0: [f for f in COLA if f["id"] > desde_id][:lote]
+cp.consultar_comprobante = lambda ruc, codigo: RespuestaAPI(
+    200, {"estado": "aceptado", "cdr": "<cdr/>"} if int(codigo[-6:]) > N else {"estado": "error", "cdr": None})
+cp.ciclo_pdf()
+check(not SUBIDOS, "primera corrida: el lote trabado no sube nada")
+cp.ciclo_pdf()
+check([s[0] for s in SUBIDOS] == [f["numeracion_comprobante"] for f in COLA[N:]], "segunda corrida: sube lo que venía detrás")
+check(cp._desde_id == 0, "al llegar al final vuelve a empezar la cola")
+
+# --- caso 9: facturador-api caído -> cuenta para el backoff ------------------
+reset()
+cp.pendientes_pdf = lambda conn, lote, desde_id=0: [_fila("F001-000009")]
+cp.consultar_comprobante = lambda ruc, codigo: RespuestaAPI(502, None)
+cp.ciclo_pdf()
+check(_fallos_actuales() == 1, "facturador-api caído dispara el backoff")
 
 if FALLAS:
     print(str(FALLAS) + ' FALLA(S)')

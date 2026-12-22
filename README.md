@@ -178,9 +178,14 @@ de origen lo llena y este daemon (`ciclo_pdf.py`) lo sube a S3 y lo vacía.
   facturador, no técnica) — boleta, nota de débito y nota de crédito de
   boleta quedan afuera, se les deja `pdf_bytes` sin tocar. En lotes de
   `PDF_LOTE_CANTIDAD` (20 por defecto) ordenados por `id` — nunca el atraso
-  completo de una sola corrida. Sin filtro de receptor: `"0"` (consumidor
+  completo de una sola corrida. Cada corrida sigue desde el último `id` visto
+  y al llegar al final vuelve a empezar, así que las filas que todavía no se
+  pueden subir no tapan a las demás. Sin filtro de receptor: `"0"` (consumidor
   final) es un valor válido para `numeroDocumentoReceptor`, aunque en factura
   es poco común.
+- **CDR que ya no está**: el servidor borra los CDR viejos. Si el comprobante
+  está aceptado y pasaron `PDF_DIAS_ESPERA_CDR` días (3 por defecto) desde su
+  emisión, se sube solo PDF + XML.
 - **Confirmación**: recién subido con éxito a FuelHub core se ejecuta, en una
   sola sentencia, `pdf_enviado=1, pdf_bytes=NULL WHERE id=? AND pdf_enviado=0`
   — nunca se vacía antes de confirmar. El `AND pdf_enviado=0` hace la
