@@ -182,6 +182,18 @@ def items(conn, comprobante_id) -> list:
     )
 
 
+def placas(conn, comprobante_id) -> dict:
+    """{"cabecera", "items"}: la de la factura y la de cada item, en el orden de items()."""
+    cabecera = _filas(conn, "SELECT placa FROM dbo.Comprobantes WHERE id = ?", (comprobante_id,))
+    por_item = _filas(
+        conn, "SELECT placa FROM dbo.Items WHERE ComprobanteId = ? ORDER BY id", (comprobante_id,),
+    )
+    return {
+        "cabecera": _texto(cabecera[0]["placa"]) if cabecera else "",
+        "items": [_texto(f["placa"]) for f in por_item],
+    }
+
+
 def pendientes(conn) -> list:
     return _filas(conn, _SELECT_PENDIENTES)
 

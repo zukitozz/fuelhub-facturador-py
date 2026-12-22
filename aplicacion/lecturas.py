@@ -83,6 +83,29 @@ def obtener_items(conn, factura_id):
     return items
 
 
+def agregar_placas(conn, factura_id, items: list) -> list:
+    """
+    Agrega "placa" a los ítems que la tengan. Es un dato opcional: si no hay, o si no se
+    puede leer (p. ej. una BD sin la columna), el comprobante se envía igual sin ella.
+
+    Una factura de notas de despacho trae la placa de cada vehículo en su ítem; ahí un
+    ítem sin placa se queda sin ella, para no atribuirle la de otro. En un despacho
+    directo ningún ítem la trae y vale la de la cabecera para todos.
+    """
+    try:
+        placas = _bd().placas(conn, factura_id)
+        por_item = placas["items"]
+        if not any(por_item):
+            por_item = [placas["cabecera"]] * len(items)
+        if len(por_item) != len(items):
+            return items
+        return [{**it, "placa": p} if p else it for it, p in zip(items, por_item)]
+    except Exception:
+        logger.warning("No se pudo leer la placa del comprobante id=%s; se envía sin ella.",
+                       factura_id, exc_info=True)
+        return items
+
+
 def _completar_referencia_nota(f: dict) -> dict | None:
     """
     Objeto 'referencia' del payload de facturador-api, solo para notas (07/08).
