@@ -64,7 +64,7 @@ _desde_id = 0
 _ESTADOS_ACEPTADOS = ("aceptado", "aceptado_con_observaciones")
 
 # Resultados de _obtener_cdr
-_LISTO, _ESPERAR, _AGOTADO, _FALLO = "listo", "esperar", "agotado", "fallo"
+_LISTO, _ESPERAR, _FALLO = "listo", "esperar", "fallo"
 
 
 def _dias_desde(fecha_emision: str) -> int:
@@ -75,24 +75,25 @@ def _obtener_cdr(ruc: str, tipo: str, numeracion: str, fecha_emision: str) -> tu
     """
     CDR fresco para factura/nota. Devuelve (cdr, resultado):
       - (cdr, _LISTO): listo para subir.
-      - (None, _LISTO): aceptado, pero el CDR ya no está en el servidor y pasó el
-        plazo de espera — se sube sin él.
+      - (None, _LISTO): pasó el plazo de espera y el CDR no va a llegar — se sube
+        sin él. Es un aceptado cuyo CDR ya se borró del servidor, o uno que
+        facturador-api no tiene (404: un enviado=1 de antes de usarla).
       - (None, _ESPERAR): todavía no está — se reintenta más adelante.
       - (None, _FALLO): no se pudo consultar (sin red, error de facturador-api).
-      - (None, _AGOTADO): facturador-api ya no tiene este comprobante (404) — no es
-        que falte el CDR, es que nunca va a existir (ej. un enviado=1 de antes
-        de usar facturador-api). Insistir cada ciclo para siempre no lo iba a
-        resolver nunca.
     """
     resp = consultar_comprobante(ruc, f"{tipo}-{numeracion}")
+    fuera_de_plazo = _dias_desde(fecha_emision) >= PDF_DIAS_ESPERA_CDR
     if resp.status == 404:
-        return None, _AGOTADO
+        if not fuera_de_plazo:
+            return None, _ESPERAR
+        logger.info("%s-%s no existe en facturador-api (404): se sube sin CDR.", tipo, numeracion)
+        return None, _LISTO
     if resp.status != 200 or not resp.body:
         return None, _FALLO
     cdr = resp.body.get("cdr")
     if cdr:
         return cdr, _LISTO
-    if resp.body.get("estado") in _ESTADOS_ACEPTADOS and _dias_desde(fecha_emision) >= PDF_DIAS_ESPERA_CDR:
+    if resp.body.get("estado") in _ESTADOS_ACEPTADOS and fuera_de_plazo:
         logger.info("%s-%s aceptado y sin CDR en el servidor: se sube solo PDF y XML.", tipo, numeracion)
         return None, _LISTO
     return None, _ESPERAR
@@ -132,15 +133,6 @@ def ciclo_pdf():
                 xml_bytes = xml.encode("utf-8") if xml else None
 
                 cdr, resultado = _obtener_cdr(EMISOR_RUC_OVERRIDE, tipo, numeracion, fila["fecha_emision"])
-                if resultado == _AGOTADO:
-                    logger.warning(
-                        "%s-%s no existe en facturador-api (404 pidiendo su "
-                        "CDR); se da por no subible y se deja de reintentar.",
-                        tipo, numeracion,
-                    )
-                    marcar_pdf_enviado(conn, comprobante_id)
-                    procesados += 1
-                    continue
                 if resultado == _FALLO:
                     fallidos += 1
                     continue

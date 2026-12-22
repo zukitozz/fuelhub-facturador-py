@@ -185,7 +185,8 @@ de origen lo llena y este daemon (`ciclo_pdf.py`) lo sube a S3 y lo vacía.
   es poco común.
 - **CDR que ya no está**: el servidor borra los CDR viejos. Si el comprobante
   está aceptado y pasaron `PDF_DIAS_ESPERA_CDR` días (3 por defecto) desde su
-  emisión, se sube solo PDF + XML.
+  emisión, se sube solo PDF + XML. Lo mismo si facturador-api no lo tiene
+  (404: emitido antes de usarla); si la base no guardó el XML, va solo el PDF.
 - **Confirmación**: recién subido con éxito a FuelHub core se ejecuta, en una
   sola sentencia, `pdf_enviado=1, pdf_bytes=NULL WHERE id=? AND pdf_enviado=0`
   — nunca se vacía antes de confirmar. El `AND pdf_enviado=0` hace la
