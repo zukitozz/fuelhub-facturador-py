@@ -6,7 +6,7 @@ ejecución —repositorio.elegir() sigue devolviendo el módulo tal cual—; es 
 en código de lo que el README ya describe en prosa, para que un adaptador nuevo tenga
 dónde chequear la forma exacta de cada operación.
 
-Cada adaptador (postgres.py, sqlserver.py) es un MÓDULO que expone estas once
+Cada adaptador (postgres.py, sqlserver.py) es un MÓDULO que expone estas doce
 funciones a nivel de archivo, no una clase con instancias — por eso el puerto se
 declara con @staticmethod en cada método: así el Protocol describe fielmente
 "conectar(url, timeout)", sin un "self" que el módulo real nunca tiene.
@@ -35,6 +35,11 @@ class RepositorioComprobantes(Protocol):
 
     @staticmethod
     def items(conn, comprobante_id) -> list[dict]:
+        ...
+
+    @staticmethod
+    def placas(conn, comprobante_id) -> dict:
+        """{"cabecera": str, "items": [str, ...]}, los items en el mismo orden que items()."""
         ...
 
     @staticmethod

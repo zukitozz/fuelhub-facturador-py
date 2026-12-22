@@ -138,6 +138,11 @@ def items(conn, comprobante_id) -> list:
     )
 
 
+def placas(conn, comprobante_id) -> dict:
+    """Este esquema no guarda placas."""
+    return {"cabecera": "", "items": []}
+
+
 def pendientes(conn) -> list:
     """
     Todo lo que no se envio todavia, sin distinguir tipo: main.py separa los que van

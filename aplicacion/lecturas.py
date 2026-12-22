@@ -6,6 +6,7 @@ cualquier otro tipo (ver aplicacion/ciclo_generacion.py: facturador-api las
 firma pero no las envía solas, las agrupa en el resumen diario por su cuenta).
 """
 import logging
+import re
 
 from config import EMISOR_RUC_OVERRIDE, MOTIVO_NOTA_POR_DEFECTO, _TIPOS_NOTA, _TIPOS_VALIDOS, _MOTIVOS_NOTA
 from dominio.texto import _texto, _codigo, _tipo_sunat
@@ -81,6 +82,43 @@ def obtener_items(conn, factura_id):
             "precio":          precio_unit,
         })
     return items
+
+
+# Mismos formatos que src/utils/placa.ts de fuelhub-local: ABC123, A1B234 y AB1234
+# (vehículos), 1234AB y 12345A (motos).
+_RE_PLACA = re.compile(r"[A-Z][A-Z0-9]{2}[0-9]{3}|[0-9]{4}[A-Z]{2}|[0-9]{5}[A-Z]")
+
+
+def _placa_valida(valor) -> str:
+    """Placa sin separadores y en mayúsculas, o "" si no tiene formato de placa. Hay datos
+    antiguos cortados ("AJT-85") o con palabras ("GALONE"): mejor omitirlos que declarar
+    a SUNAT una placa equivocada."""
+    placa = re.sub(r"[^A-Z0-9]", "", _texto(valor).upper())
+    return placa if _RE_PLACA.fullmatch(placa) else ""
+
+
+def agregar_placas(conn, factura_id, items: list) -> list:
+    """
+    Agrega "placa" a los ítems que la tengan. Es un dato opcional: si no hay, o si no se
+    puede leer (p. ej. una BD sin la columna), el comprobante se envía igual sin ella.
+
+    Una factura de notas de despacho trae la placa de cada vehículo en su ítem; ahí un
+    ítem sin placa se queda sin ella, para no atribuirle la de otro. En un despacho
+    directo ningún ítem la trae y vale la de la cabecera para todos.
+    """
+    try:
+        placas = _bd().placas(conn, factura_id)
+        por_item = placas["items"]
+        if not any(por_item):
+            por_item = [placas["cabecera"]] * len(items)
+        if len(por_item) != len(items):
+            return items
+        por_item = [_placa_valida(p) for p in por_item]
+        return [{**it, "placa": p} if p else it for it, p in zip(items, por_item)]
+    except Exception:
+        logger.warning("No se pudo leer la placa del comprobante id=%s; se envía sin ella.",
+                       factura_id, exc_info=True)
+        return items
 
 
 def _completar_referencia_nota(f: dict) -> dict | None:
