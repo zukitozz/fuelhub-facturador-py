@@ -170,6 +170,13 @@ cp.consultar_comprobante = lambda ruc, codigo: RespuestaAPI(502, None)
 cp.ciclo_pdf()
 check(_fallos_actuales() == 1, "facturador-api caído dispara el backoff")
 
+# --- caso 10: xml_envio con algo que no es XML (JSON del proveedor anterior) --
+reset(); SUBIDOS.clear()
+cp.subir_pdf_comprobante = _subir
+cp.pendientes_pdf = lambda conn, lote, desde_id=0: [_fila("F001-000010", xml='{"dato": 1}')]
+cp.ciclo_pdf()
+check(SUBIDOS == [("F001-000010", None, b"<cdr/>")] and len(MARCADOS) == 1, "xml_envio que no es XML: se sube sin él")
+
 if FALLAS:
     print(str(FALLAS) + ' FALLA(S)')
     sys.exit(1)

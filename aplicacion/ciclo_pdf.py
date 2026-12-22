@@ -130,7 +130,10 @@ def ciclo_pdf():
             try:
                 tipo = _codigo(fila["tipo_comprobante"], "01")
                 xml = fila["xml_envio"]
-                xml_bytes = xml.encode("utf-8") if xml else None
+                # Los emitidos con el proveedor anterior guardaron ahí su pedido
+                # en JSON, no un XML: FuelHub core rechazaría la subida entera.
+                es_xml = bool(xml) and xml.lstrip("\ufeff \t\r\n").startswith("<")
+                xml_bytes = xml.encode("utf-8") if es_xml else None
 
                 cdr, resultado = _obtener_cdr(EMISOR_RUC_OVERRIDE, tipo, numeracion, fila["fecha_emision"])
                 if resultado == _FALLO:
