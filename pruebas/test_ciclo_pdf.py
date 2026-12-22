@@ -100,13 +100,22 @@ cp.ciclo_pdf()
 cp.ciclo_pdf()
 check(_fallos_actuales() == 3, f"una corrida que no sube nada cuenta para el backoff de ciclo entero ({_fallos_actuales()})")
 
-# --- caso 4: un CDR agotado (404) cuenta como procesado, NO dispara backoff -
-reset()
-cp.pendientes_pdf = lambda conn, lote, desde_id=0: [_fila("F002-000004")]
-cp.consultar_comprobante = lambda ruc, codigo: RespuestaAPI(404, None)
-cp.ciclo_pdf()
-check(MARCADOS == [_fila("F002-000004")["id"]], "un CDR agotado (404) igual se marca pdf_enviado (se da por no subible)")
-check(_fallos_actuales() == 0, "un CDR agotado cuenta como progreso del ciclo, no dispara el backoff")
+# --- caso 4: facturador-api no lo tiene (404) -> se sube sin CDR, y sin XML si
+# la base no lo guardó; si es reciente, se espera ----------------------------
+import datetime as _dt4
+SIN_API = []
+cp.subir_pdf_comprobante = lambda *a, **k: SIN_API.append(a) or {"key": "ok"}
+cp.consultar_comprobante = None
+for dias, sube in ((60, True), (0, False)):
+    reset(); SIN_API.clear()
+    fecha = (_dt4.date.today() - _dt4.timedelta(days=dias)).isoformat()
+    cp.pendientes_pdf = lambda conn, lote, desde_id=0: [{**_fila("F002-000004", xml=None), "fecha_emision": fecha}]
+    cp.consultar_comprobante = lambda ruc, codigo: RespuestaAPI(404, None)
+    cp.ciclo_pdf()
+    check(len(SIN_API) == len(MARCADOS) == int(sube), f"404 de hace {dias} días: {'se sube' if sube else 'se espera'}")
+    check(_fallos_actuales() == 0, f"404 de hace {dias} días: no dispara el backoff")
+    if sube:
+        check(SIN_API[0][3] == b"PDF" and SIN_API[0][6:] == (None, None), "va solo el PDF, sin XML ni CDR")
 
 # --- caso 5: nota de crédito de factura se sube igual que una factura -------
 reset()
